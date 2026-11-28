@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="sv">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Ljudmaskin</title>
+        <style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    cursor: none;
+}
+canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #000;
+}
+</style>
+    </head>
+    <body>
+        <canvas id="visualizer"></canvas>
+        <script>
+const canvas = document.getElementById("visualizer");
+const ctx = canvas.getContext("2d");
+
+let width, height;
+
+function resize() {
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = width;
+    canvas.height = height;
+}
+
+window.addEventListener("resize", resize);
+resize();
+
+
+// --------------------------------
+// MUSPOSITION
+// --------------------------------
+
+let mouseX = 0.5;
+let mouseY = 0.5;
+let pointerX = -100;
+let pointerY = -100;
+let isPlaying = false;
+
+window.addEventListener("pointermove", (e) => {
+    mouseX = e.clientX / width;
+    mouseY = e.clientY / height;
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+
+    if (isPlaying) updateSound();
+});
+
+
+// --------------------------------
+// LJUDMOTOR
+// --------------------------------
+
+let audioContext;
+let master;
+let analyser;
+let filter;
+let distortion;
+let compressor;
+let timer;
+let step = 0;
+
+let rootFrequency = 45;
+let cutoffFrequency = 500;
+
+const BPM = 115;
+const EIGHTH_NOTE_MS = 60000 / BPM / 2;
+
+function makeDistortion(amount) {
+    const curve = new Float32Array(44100);
+
+    for (let i = 0; i < curve.length; i++) {
+        const x = (i * 2) / curve.length - 1;
+        curve[i] = Math.tanh(x * amount);
+    }
+
+    return curve;
+}
+
+function startAudio() {
+    if (audioContext) return;
+
+    audioContext = new AudioContext();
+
+    master = audioContext.createGain();
+    master.gain.value = 0.7;
+
+    compressor = audioContext.createDynamicsCompressor();
+    compressor.threshold.value = -18;
+    compressor.knee.value = 8;
+    compressor.ratio.value = 8;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.12;
+
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.72;
+
+    filter = audioContext.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 500;
+    filter.Q.value = 12;
+
+    distortion = audioContext.createWaveShaper();
+    distortion.curve = makeDistortion(18);
+    distortion.oversample = "4x";
+
+    filter.connect(distortion);
+    distortion.connect(analyser);
+    analyser.connect(compressor);
+    compressor.connect(master);
+    master.connect(audioContext.destination);
+
+    audioContext.resume();
+    updateSound();
+
+    isPlaying = true;
+    step = 0;
+
+    timer = setInterval(() => {
+        const beatPosition = step % 8;
+
+        // Arpeggio i åttondelar
+        playArpeggio();
+
+        // Kick på varje fjärdedel
+        if (beatPosition % 2 === 0) {
+            playKick();
+        }
+
+      
+         
+        step++;
+    }, EIGHTH_NOTE_MS);
+}
+
+
+// --------------------------------
+// SYNTH / ARPEGGIO
+// --------------------------------
+
+function updateSound() {
+    if (!audioContext || !filter) return;
+
+    rootFrequency = 35 + mouseX * 55;
+    cutoffFrequency = 90 * Math.pow(11000 / 90, 1 - mouseY);
+
+    const now = audioContext.currentTime;
+
+    filter.frequency.setTargetAtTime(cutoffFrequency, now, 0.035);
+    filter.Q.setTargetAtTime(8 + (1 - mouseY) * 15, now, 0.04);
+}
+
+function playArpeggio() {
+    const now = audioContext.currentTime;
+
+    const envelope = audioContext.createGain();
+    envelope.gain.setValueAtTime(0.0001, now);
+    envelope.gain.linearRampToValueAtTime(0.65, now + 0.008);
+    envelope.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+    envelope.connect(filter);
+
+    const osc = audioContext.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(rootFrequency, now);
+    osc.connect(envelope);
+    osc.start(now);
+    osc.stop(now + 0.23);
+
+    const second = audioContext.createOscillator();
+    const secondGain = audioContext.createGain();
+
+    second.type = "square";
+    second.frequency.setValueAtTime(rootFrequency * 2.01, now);
+
+    secondGain.gain.setValueAtTime(0.0001, now);
+    secondGain.gain.linearRampToValueAtTime(0.22, now + 0.005);
+    secondGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    second.connect(secondGain);
+    secondGain.connect(filter);
+    second.start(now);
+    second.stop(now + 0.18);
+}
+
+
+// --------------------------------
+// BASKAGGE
+// --------------------------------
+
+function playKick() {
+    const now = audioContext.currentTime;
+
+    const osc = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.12);
+
+    gain.gain.setValueAtTime(0.95, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+    osc.connect(gain);
+    gain.connect(master);
+
+    osc.start(now);
+    osc.stop(now + 0.34);
+}
+
+
+// --------------------------------
+// SNARE
+// --------------------------------
+
+function playSnare() {
+    const now = audioContext.currentTime;
+
+    const bufferSize = Math.floor(audioContext.sampleRate * 0.25);
+    const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+    const data = buffer.getChannelData(0);
+
+    for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = audioContext.createBufferSource();
+    noise.buffer = buffer;
+
+    const bandpass = audioContext.createBiquadFilter();
+    bandpass.type = "bandpass";
+    bandpass.frequency.value = 2200;
+    bandpass.Q.value = 0.8;
+
+    const noiseGain = audioContext.createGain();
+    noiseGain.gain.setValueAtTime(0.65, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+
+    noise.connect(bandpass);
+    bandpass.connect(noiseGain);
+    noiseGain.connect(master);
+
+    noise.start(now);
+    noise.stop(now + 0.21);
+
+    const body = audioContext.createOscillator();
+    const bodyGain = audioContext.createGain();
+
+    body.type = "triangle";
+    body.frequency.setValueAtTime(185, now);
+    body.frequency.exponentialRampToValueAtTime(115, now + 0.11);
+
+    bodyGain.gain.setValueAtTime(0.65, now);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+    body.connect(bodyGain);
+    bodyGain.connect(master);
+
+    body.start(now);
+    body.stop(now + 0.15);
+}
+
+
+// --------------------------------
+// STOPP
+// --------------------------------
+
+function stopAudio() {
+    if (!audioContext || !isPlaying) return;
+
+    isPlaying = false;
+    clearInterval(timer);
+
+    const oldContext = audioContext;
+    const oldMaster = master;
+    const now = oldContext.currentTime;
+
+    oldMaster.gain.cancelScheduledValues(now);
+    oldMaster.gain.setTargetAtTime(0, now, 0.025);
+
+    audioContext = null;
+    master = null;
+    analyser = null;
+    filter = null;
+    distortion = null;
+    compressor = null;
+
+    setTimeout(() => oldContext.close(), 180);
+}
+
+
+// --------------------------------
+// MUSINTERAKTION
+// --------------------------------
+
+window.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+
+    mouseX = e.clientX / width;
+    mouseY = e.clientY / height;
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+
+    if (!audioContext) {
+        startAudio();
+    } else {
+        audioContext.resume();
+
+        isPlaying = true;
+        master.gain.setTargetAtTime(0.7, audioContext.currentTime, 0.03);
+        updateSound();
+    }
+});
+
+window.addEventListener("pointerup", stopAudio);
+window.addEventListener("pointercancel", stopAudio);
+window.addEventListener("blur", stopAudio);
+
+
+// --------------------------------
+// FÄRGSKIMMER
+// --------------------------------
+
+let frequencyData = new Uint8Array(256);
+let frame = 0;
+let lastFrame = 0;
+
+function draw() {
+    requestAnimationFrame(draw);
+
+    const now = performance.now();
+    if (now - lastFrame < 33) return;
+    lastFrame = now;
+
+    if (!isPlaying) {
+        ctx.clearRect(0, 0, width, height);
+
+        if (pointerX >= 0) {
+            ctx.beginPath();
+            ctx.arc(pointerX, pointerY, 3, 0, Math.PI * 2);
+            ctx.fillStyle = "#fff";
+            ctx.fill();
+        }
+
+        return;
+    }
+
+    ctx.fillStyle = "rgba(0, 0, 0, 0.13)";
+    ctx.fillRect(0, 0, width, height);
+
+    let bass = 0;
+    let mid = 0;
+    let high = 0;
+
+    if (analyser) {
+        analyser.getByteFrequencyData(frequencyData);
+
+        for (let i = 0; i < 12; i++) bass += frequencyData[i];
+        for (let i = 12; i < 55; i++) mid += frequencyData[i];
+        for (let i = 55; i < 150; i++) high += frequencyData[i];
+
+        bass /= 12 * 255;
+        mid /= 43 * 255;
+        high /= 95 * 255;
+    }
+
+    const energy = bass * 0.7 + mid * 0.3;
+    const x = pointerX;
+    const y = pointerY;
+
+    const hue1 = (frame * 0.8 + 285) % 360;
+    const hue2 = (frame * 0.55 + 35) % 360;
+    const hue3 = (frame * 1.1 + 190) % 360;
+
+    const baseRadius = 100 + energy * 150;
+
+    function glow(offsetX, offsetY, radius, hue, alpha) {
+        const gradient = ctx.createRadialGradient(
+            x + offsetX, y + offsetY, 0,
+            x + offsetX, y + offsetY, radius
+        );
+
+        gradient.addColorStop(0, `hsla(${hue}, 100%, 65%, ${alpha})`);
+        gradient.addColorStop(0.35, `hsla(${hue}, 100%, 55%, ${alpha * 0.55})`);
+        gradient.addColorStop(1, "rgba(0,0,0,0)");
+
+        ctx.fillStyle = gradient;
+        ctx.fillRect(
+            x + offsetX - radius,
+            y + offsetY - radius,
+            radius * 2,
+            radius * 2
+        );
+    }
+
+    glow(
+        Math.sin(frame * 0.018) * 45,
+        Math.cos(frame * 0.021) * 35,
+        baseRadius * 1.8,
+        hue1,
+        0.24 + energy * 0.35
+    );
+
+    glow(
+        Math.cos(frame * 0.025) * 55,
+        Math.sin(frame * 0.017) * 45,
+        baseRadius * 1.35,
+        hue2,
+        0.2 + energy * 0.3
+    );
+
+    glow(
+        Math.sin(frame * 0.03) * 30,
+        Math.cos(frame * 0.026) * 55,
+        baseRadius,
+        hue3,
+        0.18 + high * 0.4
+    );
+
+    if (energy > 0.12) {
+        glow(0, 0, baseRadius * 0.75, (hue1 + 80) % 360, energy * 0.3);
+    }
+
+    frame++;
+}
+
+draw();
+
+</script>
+    </body>
+</html>
